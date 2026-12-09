@@ -430,18 +430,37 @@ public class TextDisplayEntity extends DisplayBaseEntity {
         text.setRotation(Vector3f.from(Math.toDegrees(x), Math.toDegrees(y), Math.toDegrees(z)));
 
         // Apply translation
-        // Move the bedrock anchor to where the top line sits within the java text, in the java text's local space
         int lines = this.text.split("\n", -1).length;
+        text.setPosition(textPosition(matrix, lines, sx, sy).add(getBaseTranslation()));
+    }
+
+    /**
+     * Calculates where the primitive text sits relative to the display entity, without the display's
+     * own translation.
+     *
+     * <p>Move the bedrock anchor to where the top line sits within the java text, in the java text's
+     * local space. Bedrock then moves the text up by half a line for every extra line, so undo that
+     * along the text's up axis. That line height is part of the text layout and is therefore scaled
+     * with the text - a display scaled to half its size needs half the correction.</p>
+     *
+     * @param matrix the full transformation matrix of the display, without the translation
+     * @param lines the amount of lines of text
+     * @param sx the horizontal scale of the display
+     * @param sy the vertical scale of the display
+     * @return the position of the text, without the display's translation
+     */
+    static Vector3f textPosition(Matrix4f matrix, int lines, double sx, double sy) {
         Vector4f anchor = matrix.transform(0, JAVA_LINE_HEIGHT * lines - BEDROCK_ANCHOR_OFFSET, 0, 1);
         Vector3f translation = Vector3f.from(anchor.getX(), anchor.getY(), anchor.getZ());
 
-        // Bedrock moves the text up by half of an unscaled line for every extra line, so undo that along the text's up axis
         if (lines > 1 && sy != 0) {
-            Vector4f up = matrix.transform(0, 1, 0, 0).normalize().mul(BEDROCK_LINE_HEIGHT * (lines - 1) / 2);
+            // The text is rendered with a single uniform scale: the average of both axes
+            float textScale = (float) ((sx + sy) / 2);
+            Vector4f up = matrix.transform(0, 1, 0, 0).normalize().mul(BEDROCK_LINE_HEIGHT * textScale * (lines - 1) / 2);
             translation = translation.sub(up.getX(), up.getY(), up.getZ());
         }
 
-        text.setPosition(translation.add(getBaseTranslation()));
+        return translation;
     }
 
     public void updateNameTag() {

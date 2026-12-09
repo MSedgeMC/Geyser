@@ -29,6 +29,7 @@ import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.checkerframework.checker.nullness.qual.NonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.geysermc.geyser.GeyserImpl;
 import org.geysermc.geyser.api.event.lifecycle.GeyserLoadResourcePacksEvent;
 import org.geysermc.geyser.api.pack.PathPackCodec;
@@ -40,6 +41,7 @@ import org.geysermc.geyser.pack.GeyserResourcePack;
 import org.geysermc.geyser.pack.GeyserResourcePackManifest;
 import org.geysermc.geyser.pack.ResourcePackHolder;
 import org.geysermc.geyser.pack.SkullResourcePackManager;
+import org.geysermc.geyser.pack.path.GeyserDirectoryPackCodec;
 import org.geysermc.geyser.pack.path.GeyserPathPackCodec;
 import org.geysermc.geyser.pack.url.GeyserUrlPackCodec;
 import org.geysermc.geyser.registry.Registries;
@@ -50,6 +52,7 @@ import org.geysermc.geyser.util.WebUtils;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -87,7 +90,7 @@ public class ResourcePackLoader implements RegistryLoader<Path, Map<UUID, Resour
     private static final boolean SHOW_RESOURCE_PACK_LENGTH_WARNING = Boolean.parseBoolean(System.getProperty("Geyser.ShowResourcePackLengthWarning", "true"));
 
     /**
-     * Loop through the packs directory and locate valid resource pack files
+     * Loop through the packs directory and locate valid resource pack files and directories
      */
     @Override
     public Map<UUID, ResourcePackHolder> load(Path directory) {
@@ -103,7 +106,7 @@ public class ResourcePackLoader implements RegistryLoader<Path, Map<UUID, Resour
 
         List<Path> resourcePacks;
         try (Stream<Path> stream = Files.list(directory)) {
-            resourcePacks = stream.filter(PACK_MATCHER::matches)
+            resourcePacks = stream.filter(path -> PACK_MATCHER.matches(path) || isPackDirectory(path))
                     .collect(Collectors.toCollection(ArrayList::new)); // toList() does not guarantee mutability
         } catch (Exception e) {
             GeyserImpl.getInstance().getLogger().error("Could not list packs directory", e);
@@ -146,15 +149,17 @@ public class ResourcePackLoader implements RegistryLoader<Path, Map<UUID, Resour
     }
 
     /**
-     * Reads a resource pack builder at the given file. Also searches for a file in the same directory, with the same name
-     * but suffixed by ".key", containing the content key. If such file does not exist, no content key is stored.
+     * Reads a resource pack builder at the given file or unpacked directory. Also searches for a file in the same
+     * directory, with the same name but suffixed by ".key", containing the content key. If such file does not exist,
+     * no content key is stored.
      *
-     * @param path the file to read from, in ZIP format
+     * @param path the file (in ZIP format) or directory to read from
      * @return a {@link ResourcePack.Builder} representation
      * @throws IllegalArgumentException if the pack manifest was invalid or there was any processing exception
      */
     public static GeyserResourcePack.Builder readPack(Path path) throws IllegalArgumentException {
-        if (!PACK_MATCHER.matches(path)) {
+        boolean directory = Files.isDirectory(path);
+        if (!directory && !PACK_MATCHER.matches(path)) {
             throw new IllegalArgumentException("Resource pack " + path.getFileName() + " must be a .zip or .mcpack file!");
         }
 
@@ -171,7 +176,8 @@ public class ResourcePackLoader implements RegistryLoader<Path, Map<UUID, Resour
             contentKey = "";
         }
 
-        return new GeyserResourcePack.Builder(new GeyserPathPackCodec(path), manifest, contentKey);
+        PathPackCodec codec = directory ? new GeyserDirectoryPackCodec(path) : new GeyserPathPackCodec(path);
+        return new GeyserResourcePack.Builder(codec, manifest, contentKey);
     }
 
     /**
@@ -188,30 +194,80 @@ public class ResourcePackLoader implements RegistryLoader<Path, Map<UUID, Resour
         return new GeyserResourcePack.Builder(codec, manifest);
     }
 
+    /**
+     * @return true if the path is a directory holding an unpacked resource pack.
+     */
+    public static boolean isPackDirectory(Path path) {
+        return Files.isDirectory(path) && findManifest(path) != null;
+    }
+
+    /**
+     * Locates the manifest of an unpacked resource pack, mirroring how a manifest is found inside a zip file.
+     *
+     * @param directory the resource pack directory
+     * @return the path of the manifest, or null if the directory does not contain one
+     */
+    private static @Nullable Path findManifest(Path directory) {
+        try (Stream<Path> stream = Files.walk(directory)) {
+            return stream.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().contains("manifest.json"))
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     private static ResourcePackManifest readManifest(Path path, String packLocation) throws IllegalArgumentException {
         AtomicReference<GeyserResourcePackManifest> manifestReference = new AtomicReference<>();
 
-        try (ZipFile zip = new ZipFile(path.toFile());
-             Stream<? extends ZipEntry> stream = zip.stream()) {
-            stream.forEach(x -> {
-                String name = x.getName();
-                if (SHOW_RESOURCE_PACK_LENGTH_WARNING && name.length() >= 80) {
-                    GeyserImpl.getInstance().getLogger().warning("The resource pack " + packLocation
-                            + " has a file in it that meets or exceeds 80 characters in its path (" + name
-                            + ", " + name.length() + " characters long). This will cause problems on some Bedrock platforms." +
-                            " Please rename it to be shorter, or reduce the amount of folders needed to get to the file.");
-                }
-                if (name.contains("manifest.json")) {
-                    try {
-                        GeyserResourcePackManifest manifest = FileUtils.loadJson(zip.getInputStream(x), GeyserResourcePackManifest.class);
-                        if (manifest.header().uuid() != null) {
-                            manifestReference.set(manifest);
+        try {
+            if (Files.isDirectory(path)) {
+                try (Stream<Path> stream = Files.walk(path)) {
+                    stream.filter(Files::isRegularFile).forEach(file -> {
+                        String name = path.relativize(file).toString().replace('\\', '/');
+                        if (SHOW_RESOURCE_PACK_LENGTH_WARNING && name.length() >= 80) {
+                            GeyserImpl.getInstance().getLogger().warning("The resource pack " + packLocation
+                                    + " has a file in it that meets or exceeds 80 characters in its path (" + name
+                                    + ", " + name.length() + " characters long). This will cause problems on some Bedrock platforms." +
+                                    " Please rename it to be shorter, or reduce the amount of folders needed to get to the file.");
                         }
-                    } catch (IOException e) {
-                        e.printStackTrace();
-                    }
+                        if (name.contains("manifest.json")) {
+                            try (InputStream inputStream = Files.newInputStream(file)) {
+                                GeyserResourcePackManifest manifest = FileUtils.loadJson(inputStream, GeyserResourcePackManifest.class);
+                                if (manifest.header().uuid() != null) {
+                                    manifestReference.set(manifest);
+                                }
+                            } catch (IOException e) {
+                                e.printStackTrace();
+                            }
+                        }
+                    });
                 }
-            });
+            } else {
+                try (ZipFile zip = new ZipFile(path.toFile());
+                     Stream<? extends ZipEntry> stream = zip.stream()) {
+                    stream.forEach(x -> {
+                        String name = x.getName();
+                        if (SHOW_RESOURCE_PACK_LENGTH_WARNING && name.length() >= 80) {
+                            GeyserImpl.getInstance().getLogger().warning("The resource pack " + packLocation
+                                    + " has a file in it that meets or exceeds 80 characters in its path (" + name
+                                    + ", " + name.length() + " characters long). This will cause problems on some Bedrock platforms." +
+                                    " Please rename it to be shorter, or reduce the amount of folders needed to get to the file.");
+                        }
+                        if (name.contains("manifest.json")) {
+                            try {
+                                GeyserResourcePackManifest manifest = FileUtils.loadJson(zip.getInputStream(x), GeyserResourcePackManifest.class);
+                                if (manifest.header().uuid() != null) {
+                                    manifestReference.set(manifest);
+                                }
+                            } catch (IOException e) {
+                                e.printStackTrace();
+                            }
+                        }
+                    });
+                }
+            }
 
             GeyserResourcePackManifest manifest = manifestReference.get();
             if (manifest == null) {

@@ -25,14 +25,22 @@
 
 package org.geysermc.geyser.registry.loader;
 
+import org.geysermc.geyser.api.pack.PathPackCodec;
 import org.geysermc.geyser.api.pack.ResourcePack;
 import org.junit.jupiter.api.Test;
 
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
+import java.security.MessageDigest;
 import java.util.Objects;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -73,6 +81,65 @@ public class ResourcePackLoaderTest {
         Path path = getResource("encrypted_pack.zip");
         ResourcePack pack = ResourcePackLoader.readPack(path).build();
         assertEquals("JAGcSXcXwcODc1YS70GzeWAUKEO172UA", pack.contentKey());
+    }
+
+    @Test
+    public void testPackDirectory() throws Exception {
+        Path directory = unpack("empty_pack.mcpack");
+        assertTrue(ResourcePackLoader.isPackDirectory(directory));
+
+        ResourcePack pack = ResourcePackLoader.readPack(directory).build();
+        assertEquals("", pack.contentKey());
+        assertTrue(pack.codec() instanceof PathPackCodec);
+        assertEquals(directory, ((PathPackCodec) pack.codec()).path());
+
+        // The directory is served to clients as a zip file, just like a regular pack
+        byte[] data;
+        try (SeekableByteChannel channel = pack.codec().serialize()) {
+            ByteBuffer buffer = ByteBuffer.allocate((int) pack.codec().size());
+            while (buffer.hasRemaining() && channel.read(buffer) != -1) {
+                // keep reading
+            }
+            data = buffer.array();
+        }
+
+        assertEquals(data.length, pack.codec().size());
+        assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(data), pack.codec().sha256());
+
+        Path zipPath = Files.createTempFile("geyser-pack-test", ".zip");
+        try {
+            Files.write(zipPath, data);
+            try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+                assertTrue(zip.stream().anyMatch(entry -> entry.getName().contains("manifest.json")));
+            }
+        } finally {
+            Files.deleteIfExists(zipPath);
+        }
+    }
+
+    @Test
+    public void testDirectoryWithoutManifest() throws Exception {
+        Path directory = Files.createTempDirectory("geyser-not-a-pack");
+        Files.writeString(directory.resolve("readme.txt"), "not a resource pack");
+        assertFalse(ResourcePackLoader.isPackDirectory(directory));
+    }
+
+    private Path unpack(String name) throws Exception {
+        Path directory = Files.createTempDirectory("geyser-unpacked-pack");
+        try (ZipInputStream in = new ZipInputStream(Files.newInputStream(getResource(name)))) {
+            ZipEntry entry;
+            while ((entry = in.getNextEntry()) != null) {
+                Path target = directory.resolve(entry.getName()).normalize();
+                assertTrue(target.startsWith(directory));
+                if (entry.isDirectory()) {
+                    Files.createDirectories(target);
+                } else {
+                    Files.createDirectories(target.getParent());
+                    Files.copy(in, target);
+                }
+            }
+        }
+        return directory;
     }
 
     private Path getResource(String name) throws URISyntaxException {

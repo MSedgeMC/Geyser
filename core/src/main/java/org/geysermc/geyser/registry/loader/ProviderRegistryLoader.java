@@ -125,11 +125,13 @@ import org.geysermc.geyser.level.block.GeyserNonVanillaCustomBlockData;
 import org.geysermc.geyser.pack.option.GeyserPriorityOption;
 import org.geysermc.geyser.pack.option.GeyserSubpackOption;
 import org.geysermc.geyser.pack.option.GeyserUrlFallbackOption;
+import org.geysermc.geyser.pack.path.GeyserDirectoryPackCodec;
 import org.geysermc.geyser.pack.path.GeyserPathPackCodec;
 import org.geysermc.geyser.pack.url.GeyserUrlPackCodec;
 import org.geysermc.geyser.registry.provider.ProviderSupplier;
 import org.geysermc.geyser.session.cache.waypoint.VanillaWaypoint;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
@@ -160,7 +162,10 @@ public class ProviderRegistryLoader implements RegistryLoader<Map<Class<?>, Prov
         providers.put(EventRegistrar.class, args -> new GeyserEventRegistrar(args[0]));
 
         // packs
-        providers.put(PathPackCodec.class, args -> new GeyserPathPackCodec((Path) args[0]));
+        providers.put(PathPackCodec.class, args -> {
+            Path path = (Path) args[0];
+            return Files.isDirectory(path) ? new GeyserDirectoryPackCodec(path) : new GeyserPathPackCodec(path);
+        });
         providers.put(UrlPackCodec.class, args -> new GeyserUrlPackCodec((String) args[0]));
         providers.put(PriorityOption.class, args -> new GeyserPriorityOption((int) args[0]));
         providers.put(SubpackOption.class, args -> new GeyserSubpackOption((String) args[0]));

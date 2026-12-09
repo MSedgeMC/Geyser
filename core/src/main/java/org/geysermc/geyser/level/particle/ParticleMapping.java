@@ -254,8 +254,11 @@ public sealed interface ParticleMapping {
                     return packet;
                 };
             };
+            // The Bedrock particle emitter is a box centred on the position plus (0.5, -0.075, 0.5) - see
+            // resource_pack/particles/biome_tinted_leaves_particle.json in Mojang/bedrock-samples. Java spawns
+            // the particle exactly where it sends it, so undo the emitter offset to keep the particles in place.
             case TINTED_LEAVES -> (session, data) -> position
-                -> createParticleEffectPacket(session, "minecraft:biome_tinted_leaves_particle", position, ParticleHelper.serializeColor(((ColorParticleData) data).getColor()));
+                -> createParticleEffectPacket(session, "minecraft:biome_tinted_leaves_particle", position.add(-0.5f, 0.075f, -0.5f), ParticleHelper.serializeColor(((ColorParticleData) data).getColor()));
             case TRAIL -> (session, particleData) -> {
                 TrailParticleData data = (TrailParticleData) particleData;
                 Vector3f target = data.target().toFloat();

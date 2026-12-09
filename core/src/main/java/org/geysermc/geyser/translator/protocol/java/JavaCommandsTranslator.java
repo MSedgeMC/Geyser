@@ -65,6 +65,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -155,6 +156,7 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
 
         // Get the first node, it should be a root node
         CommandNode rootNode = nodes[packet.getFirstNodeIndex()];
+        CommandBuilderContext commandContext = new CommandBuilderContext(session);
 
         List<String> knownCommands = new ArrayList<>();
         List<String> restrictedCommands = new ArrayList<>();
@@ -173,7 +175,7 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
             }
 
             // Get and parse all params
-            CommandOverloadData[] params = getParams(session, nodes[nodeIndex], nodes);
+            CommandOverloadData[] params = getParams(commandContext, nodes[nodeIndex], nodes);
 
             // Insert the alias name into the command list
             String name = node.getName().toLowerCase(Locale.ROOT);
@@ -270,12 +272,12 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
     /**
      * Build the command parameter array for the given command
      *
-     * @param session the session
+     * @param context     The command builder context for this command packet
      * @param commandNode The command to build the parameters for
      * @param allNodes    Every command node
      * @return An array of parameter option arrays
      */
-    private static CommandOverloadData[] getParams(GeyserSession session, CommandNode commandNode, CommandNode[] allNodes) {
+    private static CommandOverloadData[] getParams(CommandBuilderContext context, CommandNode commandNode, CommandNode[] allNodes) {
         // Check if the command is an alias and redirect it
         if (commandNode.getRedirectIndex().isPresent()) {
             int redirectIndex = commandNode.getRedirectIndex().getAsInt();
@@ -286,7 +288,7 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
         if (commandNode.getChildIndices().length >= 1) {
             // Create the root param node and build all the children
             ParamInfo rootParam = new ParamInfo(commandNode, null);
-            rootParam.buildChildren(new CommandBuilderContext(session), allNodes);
+            rootParam.buildChildren(context, allNodes);
 
             List<CommandOverloadData> treeData = rootParam.getTree();
 
@@ -369,6 +371,7 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
         private String[] entityTypes;
         private String[] itemNames;
         private CommandEnumData teams;
+        private final Map<String, Set<String>> enumNames = new HashMap<>();
 
         CommandBuilderContext(GeyserSession session) {
             this.session = session;
@@ -420,6 +423,39 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
             return (teams = new CommandEnumData("Geyser_Teams",
                     session.getWorldCache().getScoreboard().getTeamNames(), true
             ));
+        }
+
+        /**
+         * Creates enum data with a name that is unique within this command packet.
+         * <p>
+         * The Bedrock client merges the values of enums that share a name, so reusing a name for two
+         * different sets of values made values leak into unrelated commands (see
+         * <a href="https://github.com/GeyserMC/Geyser/issues/3411">issue 3411</a>).
+         */
+        private CommandEnumData createEnumData(String name, Map<String, Set<CommandEnumConstraint>> values) {
+            Set<String> valueNames = new HashSet<>(values.keySet());
+            Set<String> existing = enumNames.get(name);
+            if (existing == null) {
+                enumNames.put(name, valueNames);
+                return new CommandEnumData(name, values, false);
+            }
+            if (existing.equals(valueNames)) {
+                return new CommandEnumData(name, values, false);
+            }
+
+            String uniqueName = name + "_" + Integer.toHexString(valueNames.hashCode());
+            while (true) {
+                existing = enumNames.get(uniqueName);
+                if (existing == null) {
+                    enumNames.put(uniqueName, valueNames);
+                    break;
+                }
+                if (existing.equals(valueNames)) {
+                    break;
+                }
+                uniqueName += "_";
+            }
+            return new CommandEnumData(uniqueName, values, false);
         }
     }
 
@@ -473,7 +509,7 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
                             values.put(paramNode.getName(), Set.of());
 
                             // Re-create the command using the updated values
-                            CommandEnumData enumData = new CommandEnumData(enumParamInfo.getParamData().getEnumData().getName(), values, false);
+                            CommandEnumData enumData = context.createEnumData(enumParamInfo.getParamNode().getName(), values);
                             CommandParamData commandParamData = new CommandParamData();
                             commandParamData.setName(enumParamInfo.getParamData().getName());
                             commandParamData.setOptional(this.paramNode.isExecutable());
@@ -488,7 +524,7 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
                         // Create a new subcommand with this exact type
                         LinkedHashMap<String, Set<CommandEnumConstraint>> map = new LinkedHashMap<>();
                         map.put(paramNode.getName(), Set.of());
-                        CommandEnumData enumData = new CommandEnumData(paramNode.getName(), map, false);
+                        CommandEnumData enumData = context.createEnumData(paramNode.getName(), map);
 
                         // On setting optional:
                         // isExecutable is defined as a node "constitutes a valid command."
@@ -515,7 +551,7 @@ public class JavaCommandsTranslator extends PacketTranslator<ClientboundCommands
                             map.put(s, Set.of());
                         }
 
-                        enumData = new CommandEnumData(getEnumDataName(paramNode).toLowerCase(Locale.ROOT), map, false);
+                        enumData = context.createEnumData(getEnumDataName(paramNode).toLowerCase(Locale.ROOT), map);
                     } else {
                         type = (CommandParam) mappedType;
                         // Bedrock throws a fit if an optional message comes after a string or target
